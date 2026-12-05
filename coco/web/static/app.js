@@ -16,6 +16,8 @@ function notice(message) {
 async function api(path, body) {
   const audio = body instanceof Int16Array
   const options = body === undefined ? {} : {method:'POST',headers:{'Content-Type':audio?'application/octet-stream':'application/json'},body:audio?body:JSON.stringify(body)}
+  if (path === 'audio' || path === 'chat') options.headers['X-Coco-Playback'] = 'deferred'
+  if (audio && !document.querySelector('#careful-mic')?.checked) options.headers['X-Coco-Recognition'] = 'quick'
   const res = await fetch('/api/'+path, options)
   const data = await res.json()
   if (!res.ok) {
@@ -23,6 +25,16 @@ async function api(path, body) {
     throw new Error(data.error || 'Request failed.')
   }
   return data
+}
+function showReply(result) {
+  reply = result
+  render()
+  if (!result.ticket) return
+  api('play', {ticket:result.ticket}).then(() => {
+    result.played = true
+  }).catch(err => {
+    if (reply === result) notice(err.message)
+  })
 }
 function auth() {
   account.replaceChildren()
@@ -76,10 +88,13 @@ function render() {
   ${c.tasks.length?`<ul class="tasks">${c.tasks.map(t=>`<li class="task"><label class="${t.done?'done':''}"><input type="checkbox" data-task="${t.id}" ${t.done?'checked':''} ${!parent && state.day!==state.today?'disabled':''}>${esc(t.title)}</label>${parent?`<button data-remove="${t.id}" aria-label="Remove ${esc(t.title)}">Remove</button>`:!t.done && state.day===state.today?`<button data-timer="${t.id}" data-running="${c.progress.active!==t.id}">${c.progress.active===t.id?'Pause timer':'Start timer'}</button>`:''}</li>`).join('')}</ul>`:'<p class="empty">No tasks assigned for this day.</p>'}
   ${parent?'<form class="inline" id="task"><input required name="title" maxlength="120" placeholder="New daily task" aria-label="New daily task"><button class="primary">Add</button></form>':''}</section>
   <div id="progress">${progressCard(c.progress)}</div><section class="card"><h2>Daily activity</h2>${c.events.length?`<ul class="events">${c.events.map(e=>`<li><time>${esc(e.clock)}</time>${esc(e.detail)}</li>`).join('')}</ul>`:'<p>No activity recorded for this day.</p>'}</section></div><div class="stack">
-  ${parent?`<section class="card"><h2>Parent controls</h2><form id="settings"><label>System prompt<textarea name="prompt" maxlength="1500" placeholder="How should Coco help this child?">${esc(c.prompt)}</textarea></label><span class="quiet">Saved for use when you connect an LLM.</span><label class="check"><input name="voice" type="checkbox" ${c.voice?'checked':''}>Allow microphone and spoken replies</label><label class="check"><input name="paused" type="checkbox" ${c.paused?'checked':''}>Pause child sign-in</label><label>Reset child password<input type="password" name="password" minlength="8" maxlength="128" autocomplete="new-password" placeholder="Leave blank to keep current password"></label><p class="error" role="alert"></p><button class="primary">Save controls</button></form></section>`:
-  `<section class="card"><h2>Talk with Coco</h2><p>Tell Coco about your day, ask for a story, or look at your next task together.</p>${reply?`<p class="msg"><strong>You</strong><br>${esc(reply.message)}</p><p class="msg"><strong>Coco</strong><br>${esc(reply.reply)}</p>${reply.voice&&!reply.played?'<p class="quiet">Pi speaker unavailable. Your reply is shown above.</p>':''}`:''}
-  <form id="chat"><label>Message<input name="message" required maxlength="1000" placeholder="What’s on your mind?"></label><button class="primary">Send message</button></form><p>${c.voice?'<button data-action="mic">Use microphone</button>':'Voice is turned off by your parent.'}</p><p id="voice-status" role="status"></p></section>`}
+  ${parent?`<section class="card"><h2>Parent controls</h2><form id="settings"><label>System prompt<textarea name="prompt" maxlength="1500" placeholder="How should Coco help this child?">${esc(c.prompt)}</textarea></label><span class="quiet">With Groq enabled, Coco sends chat text, recent turns, these instructions and today's task titles to Groq. Microphone audio stays on the Pi after upload.</span><label class="check"><input name="voice" type="checkbox" ${c.voice?'checked':''}>Allow microphone and spoken replies</label><label class="check"><input name="paused" type="checkbox" ${c.paused?'checked':''}>Pause child sign-in</label><label>Reset child password<input type="password" name="password" minlength="8" maxlength="128" autocomplete="new-password" placeholder="Leave blank to keep current password"></label><p class="error" role="alert"></p><button class="primary">Save controls</button></form></section>`:
+  `<section class="card"><h2>Talk with Coco</h2><p>Tell Coco about your day, ask for a story, or look at your next task together.</p>${reply?`<p class="msg"><strong>You</strong><br>${esc(reply.message)}</p><div class="msg"><strong>Coco</strong>${reply.reply.split(/\n+/).filter(Boolean).map(line=>`<p>${esc(line)}</p>`).join('')}</div>${reply.voice&&!reply.ticket&&!reply.played?'<p class="quiet">Pi speaker unavailable. Your reply is shown above.</p>':''}`:''}
+  <form id="chat"><label>Message<input name="message" required maxlength="1000" placeholder="What’s on your mind?"></label><button class="primary">Send message</button></form><p>${c.voice?'<button data-action="mic">Use microphone</button><label class="check"><input id="careful-mic" type="checkbox">Use more accurate recognition (slower)</label>':'Voice is turned off by your parent.'}</p><p id="voice-status" role="status"></p></section>`}
   </div></div>`}`
+
+  const careful = document.querySelector('#careful-mic')
+  if (careful) careful.checked = sessionStorage.getItem('careful-mic') === 'true'
   if (parent) bindVolume()
 }
 async function bindVolume() {
@@ -106,16 +121,23 @@ async function record(button) {
   if (stopMic) {stopMic();return}
   if (!navigator.mediaDevices?.getUserMedia || !window.AudioWorkletNode) throw Error('Microphone access needs localhost or trusted HTTPS and a compatible browser.')
   const status = document.querySelector('#voice-status')
+  const recording = String(Date.now()) + '-' + Math.random().toString(36).slice(2)
+  let listening
+  function stopListening() {
+    if (!listening) return
+    listening.then(() => api('microphone', {recording, active:false})).catch(()=>{})
+    listening = null
+  }
   let stream, ctx, timer, end
   busy = true
   try {
-    stream = await navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:true}})
+    stream = await navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:true,noiseSuppression:true,autoGainControl:true}})
     ctx = new AudioContext({sampleRate:16000})
     await ctx.audioWorklet.addModule('/mic.js')
     await ctx.resume()
     const source = ctx.createMediaStreamSource(stream), node = new AudioWorkletNode(ctx,'coco-input')
     const chunks = []
-    let length = 0, voiced = false, silence = 0
+    let length = 0, voiced = false, silence = 0, speechFrames = 0
     const finished = new Promise(resolve=>end=resolve)
     stopMic = end
     button.textContent = 'Finish recording'
@@ -128,12 +150,21 @@ async function record(button) {
         return Math.max(-1,Math.min(1,sample))*32767
       })
       chunks.push(chunk);length += chunk.length
-      if (energy/data.length > 0.0002) {voiced=true;silence=0} else silence += data.length
-      if (voiced && silence >= 24000) end()
+      if (energy/data.length > 0.00005) {
+        speechFrames++
+        if (speechFrames >= 2) voiced = true
+        silence = 0
+      } else {
+        speechFrames = 0
+        silence += data.length
+      }
+      if (voiced && silence >= 32000) end()
     }
     source.connect(node);node.connect(ctx.destination)
+    listening = api('microphone', {recording, active:true}).catch(()=>{})
     timer=setTimeout(end,29000)
     await finished
+    stopListening()
     node.port.onmessage=null
     stream.getTracks().forEach(t=>t.stop())
     if (!voiced || !length) throw Error('No speech detected. Try speaking closer to the microphone.')
@@ -142,9 +173,20 @@ async function record(button) {
     const pcm = new Int16Array(length)
     let offset=0
     for (const part of chunks) {pcm.set(part,offset);offset+=part.length}
-    reply = await api('audio',pcm)
+    // Keep a short tail for final consonants. The endpoint already heard the pause.
+    const trailing = Math.max(0, silence - 4800)
+    const result = await api('audio',pcm.subarray(0, Math.max(1, length - trailing)))
+    if (result.review) {
+      const input = document.querySelector('#chat input[name="message"]')
+      input.value = result.message
+      input.focus()
+      notice('Did I hear you right? Check the message and tap Send, or try the microphone again.')
+      return
+    }
+    showReply(result)
     await refresh()
   } finally {
+    stopListening()
     clearTimeout(timer);stopMic=null;busy=false
     stream?.getTracks().forEach(t=>t.stop())
     if (ctx) await ctx.close()
@@ -181,6 +223,10 @@ document.addEventListener('click',async e=>{
 })
 document.addEventListener('change',async e=>{
   if (busy) return
+  if (e.target.id === 'careful-mic') {
+    sessionStorage.setItem('careful-mic', String(e.target.checked))
+    return
+  }
   try {
     if (e.target.id==='chart-metric') {
       chartMetric=e.target.value
@@ -201,7 +247,7 @@ document.addEventListener('submit',async e=>{
     if (form.id==='newchild') selected=(await api('children',data)).id
     if (form.id==='task') await api('tasks',{...data,child:selected,day:state.day})
     if (form.id==='settings') {await api('settings',{...data,child:selected,voice:!!data.voice,paused:!!data.paused});notice('Parent controls saved.')}
-    if (form.id==='chat') {submit.textContent='Preparing reply…';reply=await api('chat',data)}
+    if (form.id==='chat') {submit.textContent='Preparing reply…';showReply(await api('chat',data))}
     await refresh()
   } catch(err) {
     const error=form.querySelector('.error')

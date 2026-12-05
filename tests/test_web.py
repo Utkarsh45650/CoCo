@@ -31,7 +31,7 @@ class FamilyFlow(unittest.TestCase):
         self.parent_cookie = self.cookie
         self.child_id = self.request("children", self.child)["id"]
 
-    def request(self, route, data=None, status=200):
+    def request(self, route, data=None, status=200, deferred=False):
         response = {}
         def start(code, headers):
             response["status"] = int(code.split()[0])
@@ -42,6 +42,7 @@ class FamilyFlow(unittest.TestCase):
         body = b"".join(application({"PATH_INFO":"/api/"+route, "QUERY_STRING":"",
              "REQUEST_METHOD":"GET" if data is None else "POST","HTTP_COOKIE":self.cookie,
              "wsgi.url_scheme":"http","CONTENT_TYPE":"application/octet-stream" if isinstance(data,bytes) else "application/json",
+             "HTTP_X_COCO_PLAYBACK":"deferred" if deferred else "",
              "CONTENT_LENGTH":str(len(raw)),"wsgi.input":io.BytesIO(raw)},start))
         self.assertEqual(response["status"],status,body)
         return json.loads(body)
@@ -144,13 +145,42 @@ class FamilyFlow(unittest.TestCase):
 
     def test_voice_to_pi_contract(self):
         self.login_child()
-        with patch("coco.web.voice.transcribe",return_value="hello") as hear, patch("coco.web.voice.speak") as say:
+        with patch("coco.web.voice.transcribe",return_value=("hello",False)) as hear, patch("coco.web.voice.speak") as say:
             result=self.request("audio",bytes(64))
             hear.assert_called_once_with(bytes(64))
             say.assert_called_once_with(result["reply"])
             self.assertTrue(result["played"])
+        with patch("coco.web.voice.transcribe",return_value=("two apples",True)), patch("coco.web.replies.reply") as chat:
+            self.assertEqual(self.request("audio",bytes(64)), {"review":True,"message":"two apples"})
+            chat.assert_not_called()
         with patch("coco.web.voice.speak",side_effect=RuntimeError):
             self.assertFalse(self.request("chat",{"message":"hello"})["played"])
+
+    def test_deferred_reply_is_formatted_and_spoken_once(self):
+        self.login_child()
+        with patch("coco.web.replies.reply", return_value="**Great** work! ⭐"), patch("coco.web.voice.speak") as say:
+            result = self.request("chat", {"message":"I finished!"}, deferred=True)
+            self.assertEqual(result["reply"], "Great work!")
+            say.assert_not_called()
+            self.request("play", {"ticket":result["ticket"]})
+            say.assert_called_once_with("**Great** work! ⭐")
+            self.request("play", {"ticket":result["ticket"]}, 409)
+
+    def test_groq_emotion_reaches_only_the_display(self):
+        from coco.web.groq_chat import GroqReplies
+        from coco.web import voice
+        self.login_child()
+        client = GroqReplies("test")
+        fields = {"speech": "It's okay to feel sad. [Emotion: caring]", "expression": "heart"}
+        choice = {"finish_reason":"stop","message":{"content":json.dumps(fields)}}
+        response = io.BytesIO(json.dumps({"choices":[choice]}).encode())
+        with patch("coco.web.replies._provider", client), patch("coco.web.groq_chat.urlopen",return_value=response), \
+                patch("coco.web.server.face.show_reply") as display, patch.object(voice.Speaker,"speak") as speaker:
+            result = self.request("chat", {"message":"I feel sad"}, deferred=True)
+            self.assertEqual(result["reply"], "It's okay to feel sad.")
+            display.assert_called_once_with("heart")
+            self.request("play", {"ticket":result["ticket"]})
+            speaker.assert_called_once_with("It's okay to feel sad.", "heart")
 
     def test_output_detection_when_default_fails(self):
         devices = subprocess.CompletedProcess([],0,stdout="card 2: USB [USB Audio], device 0: USB Audio")

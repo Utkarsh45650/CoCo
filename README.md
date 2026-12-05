@@ -4,7 +4,7 @@
 
 ### Optional OLED face on Raspberry Pi 4
 
-After wiring and powering up, open **Parent → Test OLED expressions**. The response reports whether Coco successfully sent a frame to the display. When connected, the panel cycles through six faces for two seconds each. If it stays blank, run `cd ~/coco && .web-venv/bin/python -m coco.display` on the Pi. Coco checks bus 1 and the two OLED addresses (0x3C and 0x3D). An address confirms a responding device; use the module listing to identify its controller.
+After wiring and powering up, open **Parent → Test OLED expressions**. The response reports whether Coco successfully sent a frame to the display. When connected, the panel cycles through 12 animations for two seconds each. If it stays blank, run `cd ~/coco && .web-venv/bin/python -m coco.display` on the Pi. Coco checks bus 1 and the two OLED addresses (0x3C and 0x3D). An address confirms a responding device; use the module listing to identify its controller.
 
 ### Task timers and the progress tracker
 
@@ -21,7 +21,7 @@ Coco defaults to a **3.3 V-compatible, four-pin SSD1306 I²C OLED, 128×64, addr
 | SDA | GPIO2 / SDA1 | 3 |
 | SCL or SCK (I²C clock) | GPIO3 / SCL1 | 5 |
 
-Restore power. The Coco service starts the face and retries a missing display every 10 seconds. It blinks at rest, looks thoughtful while synthesizing speech, and animates its mouth during playback. Greetings, questions and praise select different expressions. These expressions follow Coco’s own words.
+Restore power. The Coco service starts the face and retries a missing display every 10 seconds. Coco blinks at rest, shows listening waves while the phone records, and looks thoughtful during recognition and reply preparation. During playback its mouth moves with a happy, caring, sad, indignant, surprised, curious, proud or sleepy expression chosen for the conversation. Hearts and stars appear beside the face.
 
 For a four-pin SH1106 128×64 display, an SSD1306 128×32, or a module strapped to address 0x3D, use `systemctl --user edit coco` on the Pi and add a `[Service]` section with the relevant overrides, such as `Environment=COCO_OLED_DRIVER=sh1106`, `Environment=COCO_OLED_HEIGHT=32` (SSD1306 only), or `Environment=COCO_OLED_ADDRESS=0x3d`. Restart with `systemctl --user restart coco`. Use `COCO_OLED_DRIVER=off` to disable the display. Check your board’s datasheet if it has SPI or additional control pins.
 
@@ -80,11 +80,11 @@ To use a laptop microphone with the Pi speaker, start the server on the Pi and r
 
 If the microphone is unavailable, check the browser’s site permission or type a message. If playback fails, the reply stays visible. Run `aplay -l` on the Pi to list playback devices and use the Pi’s sound settings to check volume and the selected output.
 
-### Data and future LLM integration
+### Family chat and Groq
 
 The web app stores credentials as salted scrypt hashes. SQLite keeps settings, dated tasks and activity in `data/family.sqlite3`. Back up the data directory with the app stopped. Voice recordings and conversation text are processed for the current request. The activity log records the interaction type.
 
-The web app uses a local task-based reply until you implement `reply()` in `coco/web/replies.py`. The adapter receives the child’s message, display name, saved system prompt and today’s tasks. Return a response string and keep provider credentials on the server. The web app requires no Groq key.
+For conversational replies, set GROQ_API_KEY in the project .env on the Pi and run `systemctl --user restart coco`. Coco uses openai/gpt-oss-20b with low reasoning effort on Groq. Typed messages and local microphone transcripts use the same conversation. Groq receives the message, up to six recent exchanges from that login, the child’s display name, parent instructions and up to 20 task titles with their completion status. Audio stays on the Pi after upload. Recent turns are held in Pi memory and expire after ten minutes of inactivity. Without a key, Coco uses its local replies. A rejected key, network failure or Groq usage limit appears in the chat.
 
 The web server reads environment variables from the launching shell. Set `COCO_DB` to change the database path, or `COCO_PIPER_MODEL` and `COCO_VOSK_MODEL` to select other installed models. The default listener is local to the machine. Use `--port` to choose another port.
 

@@ -7,46 +7,48 @@ import sys
 import threading
 import time
 from contextlib import contextmanager
+from typing import NamedTuple
 
+from coco.faces import DEMO, render_face
+
+EMOJI_POSES = {"❤️": "heart", "❤": "heart", "💛": "heart", "⭐": "star", "🌟": "star",
+              "😊": "happy", "🙂": "happy", "🎉": "star", "🤔": "curious", "😢": "sad", "😔": "sad", "😠": "angry",
+              "😮": "surprised", "😴": "sleepy", "😄": "happy"}
+
+
+class SpokenReply(NamedTuple):
+    text: str
+    pose: str
+
+
+def reply_parts(text):
+    if isinstance(text, SpokenReply):
+        return text
+    pose = next((pose for symbol, pose in EMOJI_POSES.items() if symbol in text), None)
+    for symbol in EMOJI_POSES:
+        text = text.replace(symbol, "")
+    text = re.sub(r"[\U0001F000-\U0001FAFF\u2600-\u27bf\ufe0f\u200d]", "", text)
+    text = re.sub(r"(?m)^\s*#{1,6}\s+", "", text).replace("**", "").replace("__", "")
+    text = re.sub(r"\s*[\[(]?\b(?:emotion|mood|expression)\s*[:=]\s*"
+                  r"(?:happy|sad|angry|caring|curious|proud|surprised|sleepy|indignant|heart|star)"
+                  r"\s*[\])]?\s*[.!]?\s*$", "", text, flags=re.I)
+    text = "\n".join(line.strip() for line in text.splitlines()).strip()
+    return text, pose or speaking_pose(text)
 
 def speaking_pose(text):
     if re.search(r"\b(nice work|well done|finished all|great job)\b", text, re.I):
         return "proud"
+    for mood, words in (("sad", r"\b(sad|lonely|that sounds hard|sorry to hear)\b"),
+                        ("angry", r"\b(angry|furious|unfair|frustrating)\b"),
+                        ("sleepy", r"\b(sleepy|good night|bedtime)\b"),
+                        ("surprised", r"\b(wow|whoa|surprise)\b")):
+        if re.search(words, text, re.I):
+            return mood
     if "?" in text:
         return "curious"
     if re.search(r"\b(hi|hello|welcome)\b", text, re.I):
         return "happy"
     return "speaking"
-
-
-def render_face(pose, tick, height=64):
-    from PIL import Image, ImageDraw
-    image = Image.new("1", (128, 64))
-    draw = ImageDraw.Draw(image)
-    for x in (40, 88):
-        if pose in ("happy", "proud"):
-            draw.arc((x-10, 19, x+10, 40), 195, 345, fill=1, width=4)
-        elif pose == "idle" and tick % 36 == 35:
-            draw.line((x-7, 31, x+7, 31), fill=1, width=3)
-        else:
-            shift = 4 if pose == "thinking" else 0
-            top = 18 if pose == "curious" and x == 88 else 23
-            draw.rounded_rectangle((x-6+shift, top, x+6+shift, 38), radius=5, fill=1)
-        if pose == "proud":
-            for dx in (-3, 2):
-                draw.line((x+dx, 39, x+dx-2, 42), fill=1, width=2)
-    if pose == "thinking":
-        draw.line((57, 48, 68, 47), fill=1, width=2)
-        for i in range(1 + tick % 3):
-            draw.ellipse((100+i*7, 11, 103+i*7, 14), fill=1)
-    elif pose != "idle" and tick % 4 in (1, 2):
-        depth = 4 if tick % 4 == 1 else 9
-        draw.ellipse((54, 45, 74, 46+depth), outline=1, width=2)
-    else:
-        draw.arc((51, 37, 77, 51), 10, 170, fill=1, width=3)
-    if height == 32:
-        return image.resize((128, 32), Image.Resampling.NEAREST)
-    return image
 
 
 class OledFace:
@@ -56,6 +58,21 @@ class OledFace:
         self.worker = None
         self.connected = False
         self.demo_started = None
+        self.reply_pose = ("idle", 0)
+        self.listening = (None, 0)
+
+    def show_reply(self, pose):
+        self.start()
+        with self.lock:
+            self.reply_pose = (pose, time.monotonic() + 3)
+
+    def microphone(self, recording, active):
+        self.start()
+        with self.lock:
+            if active:
+                self.listening = (recording, time.monotonic() + 32)
+            elif self.listening[0] == recording:
+                self.listening = (None, 0)
 
     def diagnostic(self, demo=False):
         driver = os.getenv("COCO_OLED_DRIVER", "ssd1306")
@@ -66,7 +83,7 @@ class OledFace:
                     self.demo_started = time.monotonic()
                 message = f"Display responding at {address} ({driver})."
                 if demo:
-                    message += " Watch for idle, thinking, happy, curious, proud and speaking faces over 12 seconds."
+                    message += f" Watch Coco cycle through {len(DEMO)} animated faces over {len(DEMO)*2} seconds."
             elif driver == "off":
                 message = "OLED support is turned off in Coco’s configuration."
             elif not Path("/dev/i2c-1").exists():
@@ -128,9 +145,15 @@ class OledFace:
             tick = 0
             while True:
                 with self.lock:
-                    pose = self.poses[next(reversed(self.poses))] if self.poses else "idle"
+                    pose, until = self.reply_pose
+                    if self.poses:
+                        pose = self.poses[next(reversed(self.poses))]
+                    elif time.monotonic() < self.listening[1]:
+                        pose = "listening"
+                    elif time.monotonic() >= until:
+                        pose = "idle"
                     if self.demo_started is not None:
-                        sequence = ("idle","thinking","happy","curious","proud","speaking")
+                        sequence = DEMO
                         stage = int((time.monotonic()-self.demo_started)//2)
                         if stage < len(sequence):
                             pose = sequence[stage]
@@ -138,6 +161,10 @@ class OledFace:
                             self.demo_started = None
                 frame = render_face(pose, tick, height)
                 pixels = frame.tobytes()
+                # Recover if the panel was put to sleep or cleared outside this process.
+                if tick % 64 == 0:
+                    device.show()
+                    previous = None
                 if pixels != previous:
                     device.display(frame)
                     with self.lock:

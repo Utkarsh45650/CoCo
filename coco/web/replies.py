@@ -1,8 +1,18 @@
-"""Offline conversation adapter. Remember only the last topic for a short follow-up."""
+"""Select the configured chat provider or use local replies."""
 import re
 import threading
 import time
 from collections import OrderedDict
+
+from coco.web.groq_chat import GroqReplies
+
+_provider = None
+
+
+def configure():
+    global _provider
+    _provider = GroqReplies.from_settings()
+
 
 _topics = OrderedDict()
 _lock = threading.Lock()
@@ -15,6 +25,8 @@ def previous_topic(session):
 
 
 def reply(*, message, name, system_prompt, tasks, session=None):
+    if _provider is not None:
+        return _provider.reply(message, name, system_prompt, tasks, session)
     text = message.casefold().replace("’", "'").strip()
     previous = previous_topic(session) if session else None
     topic = "chat"

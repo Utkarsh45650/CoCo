@@ -3,8 +3,8 @@ from __future__ import annotations
 import shutil
 import re
 import subprocess
-import sys
 import tempfile
+import wave
 from pathlib import Path
 from coco.display import face, speaking_pose
 
@@ -24,6 +24,14 @@ class Speaker:
     ):
         self.model_path = Path(model_path)
         self.enabled = enabled
+        self.engine = None
+
+    def synthesize(self, text, path):
+        from piper import PiperVoice
+        if self.engine is None:
+            self.engine = PiperVoice.load(str(self.model_path))
+        with wave.open(str(path), "wb") as output:
+            self.engine.synthesize_wav(text, output)
 
     def check_ready(self) -> None:
         if not self.enabled:
@@ -47,7 +55,7 @@ class Speaker:
                 "Install a PipeWire or ALSA playback utility."
             )
 
-    def speak(self, text: str) -> None:
+    def speak(self, text: str, pose=None) -> None:
         if not self.enabled:
             return
 
@@ -68,11 +76,8 @@ class Speaker:
 
         try:
             with face.showing("thinking"):
-                subprocess.run(
-                    [sys.executable, "-m", "piper", "-m", str(self.model_path), "-f", str(wav_path)],
-                    input=text, check=True, timeout=90, capture_output=True, text=True,
-                )
-            with face.showing(speaking_pose(text)):
+                self.synthesize(text, wav_path)
+            with face.showing("talk:" + (pose or speaking_pose(text))):
                 self._play(wav_path)
 
         except subprocess.TimeoutExpired as exc:

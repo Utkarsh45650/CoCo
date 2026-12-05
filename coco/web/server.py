@@ -19,6 +19,7 @@ from socketserver import ThreadingMixIn
 from urllib.parse import parse_qs, urlsplit
 from wsgiref.simple_server import WSGIServer, make_server
 
+from coco.display import face, reply_parts
 from coco.web import admin, progress, replies, store, voice
 from coco.audio.volume import speaker_volume
 from coco.web.pairing import SpokenChallenge
@@ -136,8 +137,22 @@ def handle(db, env, headers):
                          WHERE s.token=? AND s.expires>? AND u.paused=0""",(token,time.time())).fetchone()
     require(user,401,"Please sign in.")
     parent = user["parent"] is None
+    if post and path == "/api/microphone":
+        require(not parent and user["voice"],403,"Voice is unavailable.")
+        require(type(body.get("active")) is bool,400,"Invalid microphone state.")
+        face.microphone((token,field(body,"recording",64)),body["active"])
+        return {}
+    if post and path == "/api/play":
+        require(not parent and user["voice"],403,"Voice is unavailable.")
+        answer = voice.take_playback(token, field(body,"ticket",64))
+        require(answer,409,"This spoken reply has expired.")
+        try:
+            voice.speak(answer)
+        except Exception:
+            logging.exception("Reply playback failed")
+            raise Problem(503,"Check the Pi speaker. Your reply is shown in the app.")
+        return {"played": True}
     if path == "/api/oled":
-        from coco.display import face
         require(parent, 403, "Parent access required.")
         return face.diagnostic(demo=post)
     if path == "/api/volume":
@@ -223,26 +238,37 @@ def handle(db, env, headers):
         if audio:
             require(child["voice"],403,"Your parent has turned voice off.")
             try:
-                message = voice.transcribe(body)
+                with face.showing("thinking"):
+                    if env.get("HTTP_X_COCO_RECOGNITION") == "quick":
+                        message, uncertain = voice.transcribe(body, quick=True)
+                    else:
+                        message, uncertain = voice.transcribe(body)
             except Exception:
                 logging.warning("Local speech recognition failed", exc_info=True)
                 raise Problem(503,"Speech recognition is unavailable. Check the Pi voice setup or type a message.")
             require(message,422,"I couldn’t hear any words. Try again.")
+            if uncertain:
+                return {"review": True, "message": message}
         else:
             message = field(body,"message",1000)
         tasks = list(db.execute("SELECT title,done FROM tasks WHERE child=? AND day=? ORDER BY id",
                                 (child_id,date.today().isoformat())))
-        answer = replies.reply(message=message,name=user["name"],system_prompt=child["prompt"],tasks=tasks,session=token)
+        with face.showing("thinking"):
+            answer = replies.reply(message=message,name=user["name"],system_prompt=child["prompt"],tasks=tasks,session=token)
         store.event(db,child_id,"Talked with Coco" if audio else "Sent Coco a message")
         db.commit()
         played = False
+        text, pose = reply_parts(answer)
+        face.show_reply(pose)
+        if child["voice"] and env.get("HTTP_X_COCO_PLAYBACK") == "deferred":
+            return dict(message=message,reply=text,voice=True,played=False,ticket=voice.offer_playback(token,answer))
         if child["voice"]:
             try:
                 voice.speak(answer)
                 played = True
             except (OSError, RuntimeError):
                 pass
-        return dict(message=message,reply=answer,played=played,voice=bool(child["voice"]))
+        return dict(message=message,reply=text,played=played,voice=bool(child["voice"]))
     else:
         raise Problem(404,"Page unavailable.")
     return {}
@@ -288,9 +314,11 @@ if __name__ == "__main__":
     parser.add_argument("--host",default="127.0.0.1")
     parser.add_argument("--port",default=8080,type=int)
     args = parser.parse_args()
+    replies.configure()
     store.initialize()
     from coco.display import face
     face.start()
+    threading.Thread(target=voice.warm_recognition, daemon=True).start()
     with make_server(args.host,args.port,application,server_class=Server) as httpd:
         if os.getenv("COCO_WIFI_HTTPS") == "1":
             from coco.web.wifi import open_listener
