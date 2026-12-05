@@ -1,0 +1,14 @@
+[Unit]
+Description=Advertise Coco to Android on Wi-Fi
+After=coco.service
+Requires=coco.service
+PartOf=coco.service
+
+[Service]
+ExecStart=/usr/bin/python3 %h/coco/scripts/advertise-coco.py
+Restart=always
+RestartSec=5
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=coco.service

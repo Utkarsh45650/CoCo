@@ -1,5 +1,7 @@
 # Secrets
 .env
+data/
+.web-venv/
 
 # Python virtual environment
 .venv/

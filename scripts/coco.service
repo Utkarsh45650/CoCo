@@ -1,0 +1,13 @@
+[Unit]
+Description=Coco family desk companion
+
+[Service]
+WorkingDirectory=%h/coco
+ExecStart=%h/coco/.web-venv/bin/python -m coco.web.server --port 8080
+Restart=on-failure
+RestartSec=3
+UMask=0077
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

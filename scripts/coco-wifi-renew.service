@@ -1,0 +1,7 @@
+[Unit]
+Description=Refresh the Coco Wi-Fi certificate
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash %h/coco/scripts/prepare-wifi.sh --renew
+UMask=0077

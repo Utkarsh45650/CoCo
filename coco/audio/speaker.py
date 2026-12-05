@@ -1,15 +1,17 @@
 from __future__ import annotations
 
 import shutil
+import re
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from coco.display import face, speaking_pose
 
 
 class Speaker:
     """
-    Generates speech with Piper and plays it using ALSA.
+    Generates speech with Piper and plays it through the selected system output.
 
     If speech generation or playback fails, the caller can
     still display the AI response as text.
@@ -40,9 +42,9 @@ class Speaker:
                 f"{self.model_path}.json"
             )
 
-        if shutil.which("aplay") is None:
+        if not (shutil.which("pw-play") or shutil.which("aplay")):
             raise RuntimeError(
-                "'aplay' is unavailable. Install alsa-utils."
+                "Install a PipeWire or ALSA playback utility."
             )
 
     def speak(self, text: str) -> None:
@@ -65,35 +67,13 @@ class Speaker:
             wav_path = Path(temp_file.name)
 
         try:
-            subprocess.run(
-                [
-                    sys.executable,
-                    "-m",
-                    "piper",
-                    "-m",
-                    str(self.model_path),
-                    "-f",
-                    str(wav_path),
-                    "--",
-                    text,
-                ],
-                check=True,
-                timeout=90,
-                capture_output=True,
-                text=True,
-            )
-
-            subprocess.run(
-                [
-                    "aplay",
-                    "-q",
-                    str(wav_path),
-                ],
-                check=True,
-                timeout=120,
-                capture_output=True,
-                text=True,
-            )
+            with face.showing("thinking"):
+                subprocess.run(
+                    [sys.executable, "-m", "piper", "-m", str(self.model_path), "-f", str(wav_path)],
+                    input=text, check=True, timeout=90, capture_output=True, text=True,
+                )
+            with face.showing(speaking_pose(text)):
+                self._play(wav_path)
 
         except subprocess.TimeoutExpired as exc:
             raise RuntimeError(
@@ -110,3 +90,32 @@ class Speaker:
 
         finally:
             wav_path.unlink(missing_ok=True)
+
+    @staticmethod
+    def _play(path: Path) -> None:
+        if shutil.which("pw-play"):
+            try:
+                subprocess.run(["pw-play", str(path)], check=True, timeout=120,
+                               capture_output=True, text=True)
+                return
+            except subprocess.CalledProcessError:
+                if not shutil.which("aplay"):
+                    raise
+
+        def play(device: str) -> None:
+            subprocess.run(["aplay", "-q", "-D", device, str(path)], check=True,
+                           timeout=120, capture_output=True, text=True)
+
+        try:
+            play("default")
+            return
+        except subprocess.CalledProcessError as default_error:
+            devices = subprocess.run(["aplay", "-l"], check=True, timeout=5,
+                                     capture_output=True, text=True)
+            for card, device in re.findall(r"card (\d+):.*?device (\d+):", devices.stdout):
+                try:
+                    play(f"plughw:{card},{device}")
+                    return
+                except subprocess.CalledProcessError:
+                    continue
+            raise default_error

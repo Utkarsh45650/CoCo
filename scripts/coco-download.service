@@ -1,0 +1,12 @@
+[Unit]
+Description=Coco Android installer on Wi-Fi
+
+[Service]
+WorkingDirectory=%h/coco
+ExecStart=/usr/bin/python3 -m coco.web.download
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target
